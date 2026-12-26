@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var mapsLink by remember { mutableStateOf("") }
         val missionContext = LocalContext.current
         val missionPrefs = remember { missionContext.getSharedPreferences("uscm_missions", Context.MODE_PRIVATE) }
+        val settingsPrefs = remember { missionContext.getSharedPreferences("uscm_system_settings", Context.MODE_PRIVATE) }
         var activeMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "active")) }
         var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
         LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
@@ -162,8 +163,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var transport by remember { mutableStateOf<PubNubRestTransport?>(null) }
         var targets by remember { mutableStateOf<List<Target>>(emptyList()) }
         var offset by rememberSaveable { mutableFloatStateOf(0f) }
-        var scanlines by rememberSaveable { mutableStateOf(true) }
-        var pingBrightness by rememberSaveable { mutableFloatStateOf(0.85f) }
+        var scanlines by remember { mutableStateOf(settingsPrefs.getBoolean("scanlines", true)) }
+        var pingBrightness by remember { mutableFloatStateOf(settingsPrefs.getFloat("ping_brightness", 0.85f)) }
+        var targetScale by remember { mutableFloatStateOf(settingsPrefs.getFloat("target_scale", 1.0f)) }
+        var pingThickness by remember { mutableFloatStateOf(settingsPrefs.getFloat("ping_thickness", 3.6f)) }
+        var pingTrail by remember { mutableFloatStateOf(settingsPrefs.getFloat("ping_trail", 0.10f)) }
+        LaunchedEffect(scanlines, pingBrightness, targetScale, pingThickness, pingTrail) {
+            settingsPrefs.edit().putBoolean("scanlines", scanlines).putFloat("ping_brightness", pingBrightness)
+                .putFloat("target_scale", targetScale).putFloat("ping_thickness", pingThickness)
+                .putFloat("ping_trail", pingTrail).apply()
+        }
         var range by rememberSaveable { mutableFloatStateOf(250f) }
         var status by remember { mutableStateOf("SYSTEM STANDBY") }
         val exportHotspotsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -360,16 +369,27 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     }
                     TacticalButton("BACK", Modifier.fillMaxWidth(), alt = true) { mode = "home" }
                 }
-                "settings" -> Column(Modifier.fillMaxSize().background(Color.Black).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                "settings" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("SYSTEM CALIBRATION", color = Green, fontSize = 22.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
                     Text("COMPASS CORRECTION · ${offset.toInt()}°", color = Color.White)
                     Slider(value = offset, onValueChange = { offset = it }, valueRange = -180f..180f)
                     Text("RADAR RANGE · ${range.toInt()}m", color = Color.White)
                     Slider(value = range, onValueChange = { range = it.coerceIn(20f, 1000f) }, valueRange = 20f..1000f)
                     Text("PING BRIGHTNESS · ${(pingBrightness * 100).toInt()}%", color = Color.White)
                     Slider(value = pingBrightness, onValueChange = { pingBrightness = it }, valueRange = 0.2f..1f)
+                    Divider(color = Green.copy(alpha = 0.45f), modifier = Modifier.padding(vertical = 10.dp))
+                    Text("SCANNER DISPLAY", color = Green, fontSize = 16.sp, fontFamily = FontFamily.Monospace)
+                    Text("TARGET SIZE · ${(targetScale * 100).toInt()}%", color = Color.White)
+                    Slider(value = targetScale, onValueChange = { targetScale = it }, valueRange = 0.75f..2.25f)
+                    Text("PING RING THICKNESS · ${pingThickness.toInt()} px", color = Color.White)
+                    Slider(value = pingThickness, onValueChange = { pingThickness = it }, valueRange = 2f..8f)
+                    Text("PING GLOW TRAIL · ${(pingTrail * 100).toInt()}% OF RADAR", color = Color.White)
+                    Slider(value = pingTrail, onValueChange = { pingTrail = it }, valueRange = 0.02f..0.20f)
+                    Text("LIVE OSCILLOSCOPE PREVIEW", color = Green, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    PingPreview(targetScale, pingThickness, pingTrail, pingBrightness, Modifier.fillMaxWidth().height(112.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(scanlines, { scanlines = it }, colors = CheckboxDefaults.colors(checkedColor = Green)); Text("SCANLINE OVERLAY", color = Green) }
+                    TacticalButton("RESET DISPLAY", Modifier.fillMaxWidth(), alt = true) { targetScale = 1f; pingThickness = 3.6f; pingTrail = 0.10f; pingBrightness = 0.85f }
                     TacticalButton("BACK", Modifier.fillMaxWidth()) { mode = "home" }
                 }
                 else -> {
@@ -393,7 +413,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     } else Column(Modifier.fillMaxSize().background(Screen)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, pingBrightness, { hasContact -> activity.playSweepSound(hasContact) }, Modifier.fillMaxSize())
+                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, pingBrightness, targetScale, pingThickness, pingTrail, { hasContact -> activity.playSweepSound(hasContact) }, Modifier.fillMaxSize())
                             Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                                 Text(if (mode == "search") "SEARCH & RECOVERY" else "COLONIAL MARINES", color = Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 Text(locationStatus.value, color = if (myPoint != null) Green else Color.Yellow, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -455,6 +475,9 @@ private fun RadarDisplay(
     rangeM: Float,
     scanlines: Boolean,
     pingBrightness: Float,
+    targetScale: Float,
+    pingThickness: Float,
+    pingTrail: Float,
     onSweep: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -497,10 +520,13 @@ private fun RadarDisplay(
 
         // The scanner face, graduations and compass markings rotate together.
         withTransform({ rotate(-heading.toFloat(), pivot) }) {
-            drawCircle(ringColor.copy(alpha = 0.76f), radius, pivot, style = Stroke(3.2f))
-            drawCircle(ringColor.copy(alpha = 0.32f), radius * 0.94f, pivot, style = Stroke(1.4f))
-            drawCircle(ringColor.copy(alpha = 0.55f), radius * 0.68f, pivot, style = Stroke(2f))
-            drawCircle(ringColor.copy(alpha = 0.28f), radius * 0.36f, pivot, style = Stroke(1.2f))
+            // Full circular range grid, restoring the original multi-ring scanner face.
+            drawCircle(ringColor.copy(alpha = 0.82f), radius, pivot, style = Stroke(3.2f))
+            listOf(0.80f, 0.60f, 0.40f, 0.20f).forEachIndexed { index, scale ->
+                drawCircle(ringColor.copy(alpha = if (index == 0) 0.52f else 0.38f), radius * scale, pivot, style = Stroke(if (index == 0) 2f else 1.5f))
+            }
+            drawLine(ringColor.copy(alpha = 0.18f), Offset(pivot.x - radius, pivot.y), Offset(pivot.x + radius, pivot.y), 1f)
+            drawLine(ringColor.copy(alpha = 0.18f), Offset(pivot.x, pivot.y - radius), Offset(pivot.x, pivot.y + radius), 1f)
 
             for (i in 0 until 72) {
                 val a = Math.toRadians(i * 5.0)
@@ -541,10 +567,18 @@ private fun RadarDisplay(
 
         // Sonar is a circular wave expanding outwards from the scanner pivot.
         val pulseRadius = (sweepPhase * radius).coerceAtLeast(2f)
-        drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.12f * pingBrightness), pulseRadius + 7f, pivot, style = Stroke(8f))
-        drawCircle(Color(0xFFB9F2FF).copy(alpha = 0.72f * pingBrightness), pulseRadius, pivot, style = Stroke(2.8f))
+        val trailLength = radius * pingTrail
+        // Fading inner phosphor rings trail behind the expanding sonar wave.
+        for (i in 5 downTo 1) {
+            val behind = trailLength * i / 5f
+            val trailRadius = (pulseRadius - behind).coerceAtLeast(1f)
+            val alpha = (0.035f * (6 - i) / 5f) * pingBrightness
+            drawCircle(Color(0xFF8CEAFF).copy(alpha = alpha), trailRadius, pivot, style = Stroke(pingThickness * (1.5f + i * 0.45f)))
+        }
+        drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.20f * pingBrightness), pulseRadius, pivot, style = Stroke(pingThickness * 2.5f))
+        drawCircle(Color(0xFFB9F2FF).copy(alpha = 0.82f * pingBrightness), pulseRadius, pivot, style = Stroke(pingThickness))
 
-        val blipRadius = (w * 0.022f).coerceIn(9f, 15f)
+        val blipRadius = (w * 0.022f).coerceIn(9f, 15f) * targetScale
         readings.filter { it.distanceM <= rangeM }.forEach { item ->
             val ratio = (item.distanceM / rangeM).coerceIn(0.025, 1.0).toFloat()
             val a = Math.toRadians(item.relativeBearingDeg).toFloat()
@@ -589,6 +623,27 @@ private fun RadarDisplay(
                 drawLine(Color.Black.copy(alpha = 0.12f), Offset(0f, y.toFloat()), Offset(w, y.toFloat()), 1f)
             }
         }
+    }
+}
+
+@Composable
+private fun PingPreview(targetScale: Float, thickness: Float, trail: Float, brightness: Float, modifier: Modifier = Modifier) {
+    Canvas(modifier.background(Color(0xFF010B12))) {
+        val pivot = Offset(size.width * 0.5f, size.height * 0.88f)
+        val radius = size.width * 0.43f
+        val pulse = radius * 0.72f
+        drawCircle(Color(0xFF82DDF4).copy(alpha = 0.35f), radius, pivot, style = Stroke(1.5f))
+        listOf(0.75f, 0.50f, 0.25f).forEach { drawCircle(Color(0xFF82DDF4).copy(alpha = 0.20f), radius * it, pivot, style = Stroke(1f)) }
+        for (i in 5 downTo 1) {
+            val behind = radius * trail * i / 5f
+            drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.035f * (6 - i) / 5f * brightness), (pulse - behind).coerceAtLeast(1f), pivot, style = Stroke(thickness * (1.5f + i * 0.45f)))
+        }
+        drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.20f * brightness), pulse, pivot, style = Stroke(thickness * 2.5f))
+        drawCircle(Color(0xFFB9F2FF).copy(alpha = 0.82f * brightness), pulse, pivot, style = Stroke(thickness))
+        val dot = Offset(size.width * 0.69f, size.height * 0.43f)
+        drawCircle(Color(0xFF74FF9A).copy(alpha = 0.20f), 13f * targetScale, dot)
+        drawCircle(Color(0xFFD0FFE0), 5f * targetScale, dot)
+        drawCircle(Color.White, 2f * targetScale, dot)
     }
 }
 
@@ -715,17 +770,18 @@ private fun Thumbwheel(
         ) {
             drawRoundRect(Color(0xFF161A15), cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f))
             drawRoundRect(
-                brush = Brush.horizontalGradient(
+                brush = Brush.verticalGradient(
                     listOf(Color(0xFF242821), Color(0xFF89907C), Color(0xFFB2B6A2), Color(0xFF555C4D), Color(0xFF20251E))
                 ),
                 topLeft = Offset(size.width * 0.13f, size.height * 0.025f),
                 size = androidx.compose.ui.geometry.Size(size.width * 0.74f, size.height * 0.95f),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(9f)
             )
-            for (y in 0 until 13) {
-                val gy = size.height * (0.10f + y * 0.065f)
-                drawLine(Color(0xFF171B15).copy(alpha = 0.75f), Offset(size.width * 0.19f, gy), Offset(size.width * 0.81f, gy), 2.8f)
-                drawLine(Color(0xFFD1D4C4).copy(alpha = 0.38f), Offset(size.width * 0.19f, gy + 2.5f), Offset(size.width * 0.81f, gy + 2.5f), 1f)
+            // Vertical flutes follow the long axis of the thumbwheel.
+            for (x in 0 until 9) {
+                val gx = size.width * (0.20f + x * 0.075f)
+                drawLine(Color(0xFF171B15).copy(alpha = 0.78f), Offset(gx, size.height * 0.10f), Offset(gx, size.height * 0.90f), 2.8f)
+                drawLine(Color(0xFFD1D4C4).copy(alpha = 0.40f), Offset(gx + 2f, size.height * 0.10f), Offset(gx + 2f, size.height * 0.90f), 1f)
             }
         }
         Text("▼ DEC", color = Color(0xFFD2D5C6), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
