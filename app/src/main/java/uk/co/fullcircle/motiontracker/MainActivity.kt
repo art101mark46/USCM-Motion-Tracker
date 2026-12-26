@@ -335,10 +335,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Spacer(Modifier.height(18.dp))
                     Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     activeMissions.forEach { target ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (target.id == selectedMissionId) Color(0xFF16351F) else Color.Transparent)
+                                .clickable { selectedMissionId = target.id }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Column(Modifier.weight(1f)) {
-                                Text(target.label, color = Color.White, fontSize = 12.sp)
-                                Text("${"%.5f".format(target.point.latitude)}, ${"%.5f".format(target.point.longitude)}", color = Color.LightGray, fontSize = 10.sp)
+                                Text(if (target.id == selectedMissionId) "▶ ${target.label}" else target.label,
+                                    color = if (target.id == selectedMissionId) Color.White else Green, fontSize = 12.sp)
+                                Text("${"%.5f".format(target.point.latitude)}, ${"%.5f".format(target.point.longitude)}",
+                                    color = Color.LightGray, fontSize = 10.sp)
                             }
                             TextButton(onClick = { pendingEngagement = target }) { Text("CLEAR", color = Green) }
                         }
