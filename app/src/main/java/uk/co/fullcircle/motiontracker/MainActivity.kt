@@ -698,10 +698,10 @@ private fun Thumbwheel(
         Canvas(
             Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
                 var accumulated = 0f
+                val threshold = with(density) { 24.dp.toPx() }
                 detectVerticalDragGestures { change, dragAmount ->
                     change.consume()
                     accumulated += -dragAmount
-                    val threshold = 18f
                     while (accumulated >= threshold) {
                         onStep(1)
                         accumulated -= threshold
