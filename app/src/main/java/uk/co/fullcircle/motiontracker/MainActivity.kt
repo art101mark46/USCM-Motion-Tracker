@@ -40,7 +40,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -598,9 +597,9 @@ private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
     Box(Modifier.fillMaxWidth().height(86.dp)) {
         Canvas(Modifier.fillMaxSize()) {
             val cx = size.width / 2f
-            val bodyTop = 22f
-            val notchHalf = 56f
-            val notchDepth = 25f
+            val bodyTop = size.height * 0.28f
+            val notchHalf = size.width * 0.16f
+            val notchDepth = size.height * 0.72f
             val panel = androidx.compose.ui.graphics.Path().apply {
                 moveTo(0f, bodyTop)
                 lineTo(cx - notchHalf - 12f, bodyTop)
