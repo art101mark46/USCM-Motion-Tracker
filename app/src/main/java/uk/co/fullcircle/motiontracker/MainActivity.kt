@@ -10,6 +10,7 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.view.WindowManager
@@ -41,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.*
 
 private val Green = Color(0xFF00FF66)
@@ -85,8 +88,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
             val matrix = FloatArray(9); SensorManager.getRotationMatrixFromVector(matrix, event.values)
             val orientation = FloatArray(3); SensorManager.getOrientation(matrix, orientation)
-            val azimuth = Math.toDegrees(orientation[0].toDouble())
-            heading.value = GeoMath.normalize(azimuth)
+            heading.value = GeoMath.normalize(Math.toDegrees(orientation[0].toDouble()))
         }
     }
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { sensorAccuracy.value = accuracy }
@@ -122,6 +124,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         soundPool?.play(if (band >= 2) hitSound else blipSound, if (band == 3) 1f else .75f, if (band == 3) 1f else .75f, 1, 0, if (band >= 2) 1.0f else .85f)
     }
 
+    private fun playEngagementBurst() {
+        // Temporary placeholder: replace scan_hit.ogg with the supplied pulse-rifle asset later.
+        soundPool?.play(hitSound, 1f, 1f, 2, 0, 1f)
+    }
+
     companion object {
         val currentPoint = mutableStateOf<GeoPoint?>(null)
         val heading = mutableDoubleStateOf(0.0)
@@ -136,7 +143,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var targetLat by remember { mutableStateOf("") }
         var targetLon by remember { mutableStateOf("") }
         var targetLabel by remember { mutableStateOf("RECOVERY OBJECT") }
-        var mission by remember { mutableStateOf<Target?>(null) }
+        var mapsLink by remember { mutableStateOf("") }
+        val missionContext = LocalContext.current
+        val missionPrefs = remember { missionContext.getSharedPreferences("uscm_missions", Context.MODE_PRIVATE) }
+        var activeMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "active")) }
+        var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
+        LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
+        LaunchedEffect(clearedMissions) { saveMissionTargets(missionPrefs, "cleared", clearedMissions) }
+        var pendingEngagement by remember { mutableStateOf<Target?>(null) }
         var pubKey by remember { mutableStateOf("") }
         var subKey by remember { mutableStateOf("") }
         var session by remember { mutableStateOf("") }
@@ -172,19 +186,67 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 }
             }
         }
-        LaunchedEffect(mode, targets, mission) {
+        LaunchedEffect(mode, targets, activeMissions) {
             val here = currentPoint.value
             if (here != null && mode == "tracker" && role == "marine") {
                 targets.filter { it.role == "alien" }.minByOrNull { GeoMath.distanceMeters(here, it.point) }?.let { activity.playProximity(GeoMath.distanceMeters(here, it.point)) }
             }
-            if (here != null && mode == "search" && mission != null) activity.playProximity(GeoMath.distanceMeters(here, mission!!.point))
+            if (here != null && mode == "search") {
+                activeMissions.minByOrNull { GeoMath.distanceMeters(here, it.point) }?.let { activity.playProximity(GeoMath.distanceMeters(here, it.point)) }
+            }
+        }
+
+        fun addMission(lat: Double, lon: Double) {
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) { status = "INVALID COORDINATES"; return }
+            val label = targetLabel.trim().ifBlank { "RECOVERY OBJECT ${activeMissions.size + 1}" }
+            val mission = Target("mission-${System.currentTimeMillis()}-${activeMissions.size}", label, GeoPoint(lat, lon), "cache")
+            activeMissions = activeMissions + mission
+            targetLat = ""; targetLon = ""; mapsLink = ""
+            status = "TARGET ADDED · ${activeMissions.size} ACTIVE"
+        }
+
+        fun extractCoordinates(text: String): Pair<Double, Double>? {
+            // Handles common Google Maps forms: /@lat,lon,zoom, ?q=lat,lon, ?ll=lat,lon and !3dlat!4dlon.
+            val decoded = runCatching { Uri.decode(text) }.getOrDefault(text)
+            val patterns = listOf(
+                Regex("@(-?\\d{1,2}\\.\\d+)\\s*,\\s*(-?\\d{1,3}\\.\\d+)"),
+                Regex("!3d(-?\\d{1,2}\\.\\d+)!4d(-?\\d{1,3}\\.\\d+)"),
+                Regex("(?:[?&](?:q|ll|query)=|/search/)(-?\\d{1,2}\\.\\d+)\\s*,\\s*(-?\\d{1,3}\\.\\d+)"),
+                Regex("(-?\\d{1,2}\\.\\d+)\\s*,\\s*(-?\\d{1,3}\\.\\d+)")
+            )
+            for (pattern in patterns) {
+                val match = pattern.find(decoded) ?: continue
+                val lat = match.groupValues[1].toDoubleOrNull() ?: continue
+                val lon = match.groupValues[2].toDoubleOrNull() ?: continue
+                if (lat in -90.0..90.0 && lon in -180.0..180.0) return lat to lon
+            }
+            return null
+        }
+
+        if (pendingEngagement != null) {
+            val selected = pendingEngagement!!
+            AlertDialog(
+                onDismissRequest = { pendingEngagement = null },
+                title = { Text("CONFIRM ENGAGEMENT", fontFamily = FontFamily.Monospace, color = Green) },
+                text = { Text("Engage and clear '${selected.label}' from the active tracker? It will remain in the cleared list and can be restored.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        activity.playEngagementBurst()
+                        activeMissions = activeMissions.filterNot { it.id == selected.id }
+                        clearedMissions = (clearedMissions.filterNot { it.id == selected.id } + selected)
+                        pendingEngagement = null
+                        status = "TARGET CLEARED · ${activeMissions.size} REMAINING"
+                    }) { Text("ENGAGE / CLEAR", color = Green) }
+                },
+                dismissButton = { TextButton(onClick = { pendingEngagement = null }) { Text("CANCEL") } }
+            )
         }
 
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             when (mode) {
                 "home" -> Column(Modifier.fillMaxSize().background(Color.Black).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Text("M41A", color = Green, fontSize = 38.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-                    Text("TACTICAL MOTION TRACKER", color = Green, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                    Text("USCM", color = Green, fontSize = 38.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                    Text("MOTION TRACKER", color = Green, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.height(34.dp))
                     TacticalButton("MOTION TRACKER", Modifier.fillMaxWidth()) { mode = "network" }
                     Spacer(Modifier.height(12.dp))
@@ -192,7 +254,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Spacer(Modifier.height(12.dp))
                     TacticalButton("SYSTEM CONFIGURATION", Modifier.fillMaxWidth(), alt = true) { mode = "settings" }
                     Spacer(Modifier.height(30.dp))
-                    Text("ANDROID FIELD SYSTEM · v0.1.0", color = Green.copy(alpha = .55f), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Text("MARINE · ALIEN · SEARCH & RECOVERY", color = Green.copy(alpha = .55f), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
                 "network" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("SENSOR LINKUP", color = Green, fontSize = 24.sp, fontFamily = FontFamily.Monospace)
@@ -215,20 +277,55 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Text(status, color = Green, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                     TacticalButton("BACK", Modifier.fillMaxWidth(), alt = true) { mode = "home" }
                 }
-                "setup-search" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                "setup-search" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("SEARCH & RECOVERY", color = Green, fontSize = 23.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(20.dp))
+                    Text("MISSION TARGET ACQUISITION", color = Color.LightGray, fontSize = 10.sp)
+                    Spacer(Modifier.height(14.dp))
                     TacticalField("TARGET DESIGNATION", targetLabel) { targetLabel = it }
                     TacticalField("LATITUDE", targetLat, KeyboardType.Decimal) { targetLat = it }
                     TacticalField("LONGITUDE", targetLon, KeyboardType.Decimal) { targetLon = it }
-                    Text("Enter decimal GPS coordinates. No route is displayed; the tracker provides bearing and straight-line distance only.", color = Color.LightGray, fontSize = 11.sp)
-                    Spacer(Modifier.height(20.dp))
-                    TacticalButton("ACQUIRE TARGET", Modifier.fillMaxWidth()) {
-                        val lat = targetLat.toDoubleOrNull(); val lon = targetLon.toDoubleOrNull()
-                        if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) status = "INVALID COORDINATES"
-                        else { mission = Target("fixed-target", targetLabel.ifBlank { "RECOVERY OBJECT" }, GeoPoint(lat, lon), "cache"); mode = "search"; status = "TARGET ACQUIRED" }
+                    TacticalButton("ADD COORDINATES", Modifier.fillMaxWidth()) {
+                        val lat = targetLat.trim().toDoubleOrNull(); val lon = targetLon.trim().toDoubleOrNull()
+                        if (lat == null || lon == null) status = "ENTER VALID LATITUDE AND LONGITUDE" else addMission(lat, lon)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    TacticalField("PASTE GOOGLE MAPS LINK", mapsLink) { mapsLink = it }
+                    TacticalButton("EXTRACT MAP COORDINATES", Modifier.fillMaxWidth(), alt = true) {
+                        val coords = extractCoordinates(mapsLink)
+                        if (coords == null) status = "NO COORDINATES FOUND · SHORT LINKS NEED INTERNET RESOLUTION"
+                        else { targetLat = coords.first.toString(); targetLon = coords.second.toString(); status = "COORDINATES EXTRACTED · CHECK THEN ADD" }
+                    }
+                    Text("Coordinates are extracted locally from standard Maps links. Short maps.app.goo.gl links may not contain coordinates and need resolving online. Confirm the values before adding.", color = Color.LightGray, fontSize = 10.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                    activeMissions.forEach { target ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text(target.label, color = Color.White, fontSize = 12.sp)
+                                Text("${"%.5f".format(target.point.latitude)}, ${"%.5f".format(target.point.longitude)}", color = Color.LightGray, fontSize = 10.sp)
+                            }
+                            TextButton(onClick = { pendingEngagement = target }) { Text("CLEAR", color = Green) }
+                        }
+                    }
+                    if (clearedMissions.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("CLEARED TARGETS · ${clearedMissions.size}", color = Color.LightGray, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        clearedMissions.forEach { target ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(target.label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    clearedMissions = clearedMissions.filterNot { it.id == target.id }
+                                    activeMissions = activeMissions + target
+                                    status = "TARGET RESTORED"
+                                }) { Text("RESTORE", color = Green) }
+                            }
+                        }
                     }
                     Text(status, color = Green, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                    TacticalButton("START SEARCH · ${activeMissions.size} TARGET(S)", Modifier.fillMaxWidth()) {
+                        if (activeMissions.isEmpty()) status = "ADD AT LEAST ONE TARGET"
+                        else { mode = "search"; status = "SEARCH ACTIVE · ${activeMissions.size} TARGET(S)" }
+                    }
                     TacticalButton("BACK", Modifier.fillMaxWidth(), alt = true) { mode = "home" }
                 }
                 "settings" -> Column(Modifier.fillMaxSize().background(Color.Black).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -242,12 +339,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     TacticalButton("BACK", Modifier.fillMaxWidth()) { mode = "home" }
                 }
                 else -> {
-                    val activeTargets = if (mode == "search") listOfNotNull(mission) else targets.filter { it.role == "alien" }
+                    val activeTargets = if (mode == "search") activeMissions else targets.filter { it.role == "alien" }
                     val myPoint = currentPoint.value
-                    val reading = if (myPoint != null) activeTargets.map { t ->
+                    val readings = if (myPoint != null) activeTargets.map { t ->
                         val bearing = GeoMath.bearingDegrees(myPoint, t.point)
                         TargetReading(t, GeoMath.distanceMeters(myPoint, t.point), bearing, GeoMath.signedAngle(bearing - heading.doubleValue - offset))
-                    }.minByOrNull { it.distanceM } else null
+                    }.sortedBy { it.distanceM } else emptyList()
+                    val nearest = readings.firstOrNull()
                     if (mode == "tracker" && role == "alien") {
                         Column(Modifier.fillMaxSize().background(Color.Black).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Text("XENOMORPH", color = Green, fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
@@ -261,17 +359,31 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     } else Column(Modifier.fillMaxSize().background(Screen)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            RadarDisplay(radar, heading.doubleValue + offset, reading, range, scanlines, Modifier.fillMaxSize())
+                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, Modifier.fillMaxSize())
                             Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                                 Text(if (mode == "search") "SEARCH & RECOVERY" else "COLONIAL MARINES", color = Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 Text(locationStatus.value, color = if (myPoint != null) Green else Color.Yellow, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 Text("COMPASS ${if (sensorAccuracy.intValue >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) "NOMINAL" else "CHECK SENSOR"}", color = Color.LightGray, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                if (mode == "search") Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                         }
-                        HudPanel(reading, heading.doubleValue + offset, if (mode == "search") mission?.label ?: "TARGET" else "CONTACT RANGE")
+                        HudPanel(nearest, heading.doubleValue + offset, if (mode == "search") nearest?.target?.label ?: "NO ACTIVE TARGET" else "CONTACT RANGE")
+                        if (mode == "search") {
+                            Column(Modifier.fillMaxWidth().background(Color(0xFF031008)).padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 130.dp).verticalScroll(rememberScrollState())) {
+                                readings.forEach { reading ->
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(reading.target.label, color = Green, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            Text("${reading.distanceM.roundToInt()}m · ${GeoMath.cardinal(reading.bearingDeg)}", color = Color.White, fontSize = 10.sp)
+                                        }
+                                        TextButton(onClick = { pendingEngagement = reading.target }) { Text("ENGAGE", color = Green, fontSize = 10.sp) }
+                                    }
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().background(Color.Black).padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (mode == "search") "RECOVERY OBJECT" else "${activeTargets.size} CONTACT(S)", color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            TextButton(onClick = { mode = "home"; mission = null; targets = emptyList(); transport = null }) { Text("END OPERATION", color = Green, fontSize = 10.sp) }
+                            Text(if (mode == "search") "${activeMissions.size} TARGET(S) REMAINING" else "${activeTargets.size} CONTACT(S)", color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            TextButton(onClick = { mode = "home"; targets = emptyList(); transport = null }) { Text("END OPERATION", color = Green, fontSize = 10.sp) }
                         }
                     }
                 }
@@ -296,7 +408,7 @@ private fun TacticalField(label: String, value: String, keyboard: KeyboardType =
 }
 
 @Composable
-private fun RadarDisplay(image: ImageBitmap, heading: Double, reading: TargetReading?, rangeM: Float, scanlines: Boolean, modifier: Modifier = Modifier) {
+private fun RadarDisplay(image: ImageBitmap, heading: Double, readings: List<TargetReading>, rangeM: Float, scanlines: Boolean, modifier: Modifier = Modifier) {
     var sweep by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) { while (true) { withFrameNanos { sweep = (sweep + .035f) % (Math.PI * 2).toFloat() } } }
     Canvas(modifier.background(Screen)) {
@@ -314,13 +426,13 @@ private fun RadarDisplay(image: ImageBitmap, heading: Double, reading: TargetRea
             drawImage(image, dstOffset = IntOffsetCompat(cx - dstSize / 2, cy - dstSize / 2), dstSize = IntSizeCompat(dstSize.toInt(), dstSize.toInt()))
         }
         drawLine(Green.copy(alpha = .18f), Offset(cx, cy), Offset(cx + sin(sweep) * radius, cy - cos(sweep) * radius), 2f)
-        reading?.let {
-            val distanceRatio = (it.distanceM / rangeM).coerceIn(0.04, 1.0).toFloat()
-            val angle = Math.toRadians(it.relativeBearingDeg)
+        readings.filter { it.distanceM <= rangeM }.forEachIndexed { index, reading ->
+            val distanceRatio = (reading.distanceM / rangeM).coerceIn(0.04, 1.0).toFloat()
+            val angle = Math.toRadians(reading.relativeBearingDeg)
             val r = distanceRatio * radius
             val point = Offset(cx + sin(angle).toFloat() * r, cy - cos(angle).toFloat() * r)
-            drawCircle(Color(0x6600FF66), 16f, point)
-            drawCircle(Green, 7f, point)
+            drawCircle(Color(0x6600FF66), 15f, point)
+            drawCircle(if (index == 0) Green else Color(0xFF8CFFB0), 6f, point)
         }
         val path = androidx.compose.ui.graphics.Path().apply {
             moveTo(0f, hudTop); lineTo(cx - 85f, hudTop); lineTo(cx - 60f, hudTop + 48f); lineTo(cx + 60f, hudTop + 48f); lineTo(cx + 85f, hudTop); lineTo(w, hudTop); lineTo(w, h); lineTo(0f, h); close()
@@ -349,6 +461,29 @@ private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
     }
 }
 
-// Small aliases keep the Canvas image placement explicit across Compose versions.
 private fun IntOffsetCompat(x: Float, y: Float) = androidx.compose.ui.unit.IntOffset(x.roundToInt(), y.roundToInt())
 private fun IntSizeCompat(w: Int, h: Int) = androidx.compose.ui.unit.IntSize(w, h)
+
+private fun loadMissionTargets(prefs: android.content.SharedPreferences, key: String): List<Target> {
+    val raw = prefs.getString(key, null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val lat = item.getDouble("lat")
+                val lon = item.getDouble("lon")
+                add(Target(item.getString("id"), item.getString("label"), GeoPoint(lat, lon), "cache"))
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveMissionTargets(prefs: android.content.SharedPreferences, key: String, targets: List<Target>) {
+    val array = JSONArray()
+    targets.forEach { target ->
+        array.put(JSONObject().put("id", target.id).put("label", target.label)
+            .put("lat", target.point.latitude).put("lon", target.point.longitude))
+    }
+    prefs.edit().putString(key, array.toString()).apply()
+}
