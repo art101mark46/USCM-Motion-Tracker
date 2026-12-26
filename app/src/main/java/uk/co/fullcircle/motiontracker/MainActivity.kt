@@ -156,6 +156,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
         LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
         LaunchedEffect(clearedMissions) { saveMissionTargets(missionPrefs, "cleared", clearedMissions) }
+        var pendingEngagement by remember { mutableStateOf<Target?>(null) }
+        var pubKey by remember { mutableStateOf("") }
+        var subKey by remember { mutableStateOf("") }
+        var session by remember { mutableStateOf("") }
+        var transport by remember { mutableStateOf<PubNubRestTransport?>(null) }
+        var targets by remember { mutableStateOf<List<Target>>(emptyList()) }
+        var offset by rememberSaveable { mutableFloatStateOf(0f) }
+        var scanlines by rememberSaveable { mutableStateOf(true) }
+        var pingBrightness by rememberSaveable { mutableFloatStateOf(0.85f) }
+        var range by rememberSaveable { mutableFloatStateOf(250f) }
+        var status by remember { mutableStateOf("SYSTEM STANDBY") }
         val exportHotspotsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             if (uri != null) {
                 val result = runCatching {
@@ -178,21 +189,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 } else {
                     activeMissions = imported.first
                     clearedMissions = imported.second
-                    status = "HOTSPOTS IMPORTED · \${activeMissions.size} ACTIVE"
+                    status = "HOTSPOTS IMPORTED · ${activeMissions.size} ACTIVE"
                 }
             }
         }
-        var pendingEngagement by remember { mutableStateOf<Target?>(null) }
-        var pubKey by remember { mutableStateOf("") }
-        var subKey by remember { mutableStateOf("") }
-        var session by remember { mutableStateOf("") }
-        var transport by remember { mutableStateOf<PubNubRestTransport?>(null) }
-        var targets by remember { mutableStateOf<List<Target>>(emptyList()) }
-        var offset by rememberSaveable { mutableFloatStateOf(0f) }
-        var scanlines by rememberSaveable { mutableStateOf(true) }
-        var pingBrightness by rememberSaveable { mutableFloatStateOf(0.85f) }
-        var range by rememberSaveable { mutableFloatStateOf(250f) }
-        var status by remember { mutableStateOf("SYSTEM STANDBY") }
         val context = LocalContext.current
         val radar = ImageBitmap.imageResource(R.drawable.motion_radar)
 
@@ -633,7 +633,7 @@ private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
             Spacer(Modifier.weight(1f))
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                 Text("CX. 54/38.04", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                Text(reading?.let { "\${it.relativeBearingDeg.roundToInt()}° REL" } ?: "SEARCHING", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text(reading?.let { "${it.relativeBearingDeg.roundToInt()}° REL" } ?: "SEARCHING", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             }
         }
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -677,8 +677,8 @@ private fun ScannerControlDeck(
             Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Thumbwheel("RANGE", "\${range.toInt()} m", onRangeStep, Modifier.weight(1f))
-            Thumbwheel("BRIGHTNESS", "\${(brightness * 100).roundToInt()}%", onBrightnessStep, Modifier.weight(1f))
+            Thumbwheel("RANGE", "${range.toInt()} m", onRangeStep, Modifier.weight(1f))
+            Thumbwheel("BRIGHTNESS", "${(brightness * 100).roundToInt()}%", onBrightnessStep, Modifier.weight(1f))
         }
     }
 }
@@ -802,8 +802,8 @@ private fun decodeHotspots(raw: String): Pair<List<Target>, List<Target>>? {
                     val lat = item.getDouble("latitude")
                     val lon = item.getDouble("longitude")
                     require(lat in -90.0..90.0 && lon in -180.0..180.0)
-                    val id = item.optString("id").ifBlank { "imported-\${key}-\${i}-\${System.currentTimeMillis()}" }
-                    val label = item.optString("label").ifBlank { "RECOVERY OBJECT \${i + 1}" }
+                    val id = item.optString("id").ifBlank { "imported-${key}-${i}-${System.currentTimeMillis()}" }
+                    val label = item.optString("label").ifBlank { "RECOVERY OBJECT ${i + 1}" }
                     add(Target(id, label, GeoPoint(lat, lon), "cache"))
                 }
             }
