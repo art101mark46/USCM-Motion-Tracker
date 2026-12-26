@@ -144,7 +144,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var targetLon by remember { mutableStateOf("") }
         var targetLabel by remember { mutableStateOf("RECOVERY OBJECT") }
         var mapsLink by remember { mutableStateOf("") }
-        val missionPrefs = remember { context.getSharedPreferences("uscm_missions", Context.MODE_PRIVATE) }
+        val missionContext = LocalContext.current
+        val missionPrefs = remember { missionContext.getSharedPreferences("uscm_missions", Context.MODE_PRIVATE) }
         var activeMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "active")) }
         var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
         LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
