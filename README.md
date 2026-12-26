@@ -1,24 +1,34 @@
-# M41A Motion Tracker
+# USCM Motion Tracker
 
-Native Android rebuild of the supplied M41A-style tracker prototype. The original radar artwork and two supplied audio effects are retained in `app/src/main/res`.
+Native Android motion tracker with a USCM-style radar launcher icon and three operating modes.
 
 ## Modes
 
 - **Marine:** receives alien position beacons and renders their relative bearing and straight-line GPS distance on the radar.
 - **Alien:** a deliberately minimal beacon screen; publishes the device's GPS position without exposing the marine display.
-- **Search & Recovery:** enter a fixed latitude/longitude and use the same radar to find it. It shows bearing and straight-line distance only; it does not generate a map or route.
+- **Search & Recovery:** add multiple named mission targets using decimal latitude/longitude or paste a Google Maps URL containing coordinates. Each active target is shown as an individual radar contact, with bearing and straight-line distance only. No map or route is displayed.
 
-## Build
+## Search & Recovery target management
 
-Open this directory in Android Studio (Jellyfish or newer) and let it install the Android Gradle plugin and SDK 35. JDK 17 is required.
+- Add multiple targets to one active search.
+- Paste standard Google Maps URLs containing coordinates. Coordinate-bearing URL forms are parsed locally; short `maps.app.goo.gl` links may require internet resolution and are not expanded by the app yet.
+- Review extracted latitude/longitude before adding the target.
+- Select **ENGAGE** and confirm before clearing a target.
+- Cleared targets remain in the cleared list and can be restored.
+- A temporary sound effect is used for engagement; replace `app/src/main/res/raw/scan_hit.ogg` with the final pulse-rifle audio when available.
 
-For command-line builds with Gradle 8.9 installed:
+## Build and install
+
+JDK 17, Android SDK 35 and Gradle 8.9 are used. GitHub Actions builds an installable debug APK on pushes and pull requests.
+
+Create and push a version tag such as:
 
 ```bash
-gradle :app:assembleDebug
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+The tag starts the **Build Android release APK** workflow. When it succeeds, open the matching GitHub Release and download `USCM-Motion-Tracker-v0.1.0.apk`. This first pipeline produces a debug-signed APK for straightforward testing; a persistent release-signing key should be configured before distributing upgrades broadly, so future APKs can install over earlier versions without uninstalling.
 
 ## Motion Tracker networking
 
@@ -32,10 +42,10 @@ Search & Recovery is entirely local and does not require PubNub or an internet c
 - High-accuracy fused location is requested while the activity is open.
 - The Android rotation-vector sensor supplies compass heading.
 - The screen is kept awake during use.
-- GPS and compass quality vary by device and environment. The app displays GPS accuracy and sensor status; proximity alerts should be treated as approximate, not survey-grade measurements.
+- GPS and compass quality vary by device and environment. Proximity alerts should be treated as approximate, not survey-grade measurements.
 
-## Important current limitations
+## Current limitations
 
-This is the first native implementation, not yet a field-validated release. It currently tracks while the app is in the foreground; persistent background tracking/foreground-service support is a later hardening step. The PubNub transport is a small REST implementation and should be exercised with a real PubNub account before a public release. The first Search & Recovery workflow accepts decimal coordinates manually; QR mission import, multi-cache missions and saved mission packs are planned follow-ons.
+This is an early native implementation and needs field testing. Tracking currently runs while the activity is in the foreground; persistent background tracking/foreground-service support is a later hardening step. The PubNub transport should be exercised with a real account before a public release. QR mission import, short-link resolution and saved mission packs are future enhancements.
 
 The old web prototype's embedded PubNub credentials have intentionally not been copied. Use fresh credentials and restrict their permissions in the PubNub dashboard.
