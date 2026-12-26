@@ -347,25 +347,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Spacer(Modifier.height(12.dp))
                         Text("CLEARED TARGETS · ${clearedMissions.size}", color = Color.LightGray, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         clearedMissions.forEach { target ->
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .background(if (reading.target.id == nearest?.target?.id) Color(0xFF16351F) else Color.Transparent)
-                                            .clickable { selectedMissionId = reading.target.id }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(if (reading.target.id == nearest?.target?.id) "▶ ${reading.target.label}" else reading.target.label,
-                                                color = if (reading.target.id == nearest?.target?.id) Color.White else Green,
-                                                fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                            Text("${reading.distanceM.roundToInt()}m · ${reading.relativeBearingDeg.roundToInt()}° REL", color = Color.White, fontSize = 10.sp)
-                                        }
-                                        TextButton(onClick = { pendingEngagement = reading.target }) { Text("ENGAGE", color = Green, fontSize = 10.sp) }
-                                    }
-                                }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(target.label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    clearedMissions = clearedMissions.filterNot { it.id == target.id }
+                                    activeMissions = activeMissions + target
+                                    selectedMissionId = target.id
+                                    status = "TARGET RESTORED"
+                                }) { Text("RESTORE", color = Green) }
                             }
                         }
+                    }
                         Row(Modifier.fillMaxWidth().background(Color.Black).padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(if (mode == "search") "${activeMissions.size} TARGET(S) REMAINING" else "${activeTargets.size} CONTACT(S)", color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             TextButton(onClick = { mode = "home"; targets = emptyList(); transport = null }) { Text("END OPERATION", color = Green, fontSize = 10.sp) }
@@ -496,7 +488,6 @@ private fun RadarDisplay(
         drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.32f * pingBrightness), pulseRadius, pivot, style = Stroke(pingThickness * 3.2f))
         drawCircle(Color(0xFFB9F2FF).copy(alpha = 0.94f * pingBrightness), pulseRadius, pivot, style = Stroke(pingThickness))
 
-        val blipRadius =
         val blipRadius = (w * 0.022f).coerceIn(9f, 15f) * targetScale
         readings.filter { it.distanceM <= rangeM }.forEach { item ->
             val ratio = (item.distanceM / rangeM).coerceIn(0.025, 1.0).toFloat()
