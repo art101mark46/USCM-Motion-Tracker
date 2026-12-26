@@ -335,66 +335,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Spacer(Modifier.height(18.dp))
                     Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     activeMissions.forEach { target ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .background(if (target.id == selectedMissionId) Color(0xFF16351F) else Color.Transparent)
-                                .clickable { selectedMissionId = target.id }
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Row(Modifier.fillMaxWidth().background(if (target.id == selectedMissionId) Color(0xFF16351F) else Color.Transparent).clickable { selectedMissionId = target.id }.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
-                                Text(if (target.id == selectedMissionId) "▶ ${target.label}" else target.label,
-                                    color = if (target.id == selectedMissionId) Color.White else Green, fontSize = 12.sp)
-                                Text("${"%.5f".format(target.point.latitude)}, ${"%.5f".format(target.point.longitude)}",
-                                    color = Color.LightGray, fontSize = 10.sp)
-                            }
-                            TextButton(onClick = { pendingEngagement = target }) { Text("CLEAR", color = Green) }
-                        }
-                    }
-                    if (clearedMissions.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text("CLEARED TARGETS · ${clearedMissions.size}", color = Color.LightGray, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                        clearedMissions.forEach { target ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(target.label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    clearedMissions = clearedMissions.filterNot { it.id == target.id }
-                                    activeMissions = activeMissions + target
-                                    selectedMissionId = target.id
-                                    status = "TARGET RESTORED"
-                                }) { Text("RESTORE", color = Green) }
-                            }
-                        }
-                    }
-                    Text(status, color = Green, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
-                    TacticalButton("BACK", Modifier.fillMaxWidth(), alt = true) { mode = "home" }
-                }
-                "setup-search" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("SEARCH & RECOVERY", color = Green, fontSize = 23.sp, fontFamily = FontFamily.Monospace)
-                    Text("MISSION TARGET ACQUISITION", color = Color.LightGray, fontSize = 10.sp)
-                    Spacer(Modifier.height(14.dp))
-                    TacticalField("TARGET DESIGNATION", targetLabel) { targetLabel = it }
-                    TacticalField("LATITUDE", targetLat, KeyboardType.Decimal) { targetLat = it }
-                    TacticalField("LONGITUDE", targetLon, KeyboardType.Decimal) { targetLon = it }
-                    TacticalButton("ADD COORDINATES", Modifier.fillMaxWidth()) {
-                        val lat = targetLat.trim().toDoubleOrNull(); val lon = targetLon.trim().toDoubleOrNull()
-                        if (lat == null || lon == null) status = "ENTER VALID LATITUDE AND LONGITUDE" else addMission(lat, lon)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    TacticalField("PASTE GOOGLE MAPS LINK", mapsLink) { mapsLink = it }
-                    TacticalButton("EXTRACT MAP COORDINATES", Modifier.fillMaxWidth(), alt = true) {
-                        val coords = extractCoordinates(mapsLink)
-                        if (coords == null) status = "NO COORDINATES FOUND · SHORT LINKS NEED INTERNET RESOLUTION"
-                        else { targetLat = coords.first.toString(); targetLon = coords.second.toString(); status = "COORDINATES EXTRACTED · CHECK THEN ADD" }
-                    }
-                    Text("Coordinates are extracted locally from standard Maps links. Short maps.app.goo.gl links may not contain coordinates and need resolving online. Confirm the values before adding.", color = Color.LightGray, fontSize = 10.sp)
-                    Spacer(Modifier.height(18.dp))
-                    Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    activeMissions.forEach { target ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(Modifier.weight(1f)) {
-                                Text(target.label, color = Color.White, fontSize = 12.sp)
+                                Text(if (target.id == selectedMissionId) "▶ ${target.label}" else target.label, color = if (target.id == selectedMissionId) Color.White else Green, fontSize = 12.sp)
                                 Text("${"%.5f".format(target.point.latitude)}, ${"%.5f".format(target.point.longitude)}", color = Color.LightGray, fontSize = 10.sp)
                             }
                             TextButton(onClick = { pendingEngagement = target }) { Text("CLEAR", color = Green) }
@@ -409,6 +352,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                                 TextButton(onClick = {
                                     clearedMissions = clearedMissions.filterNot { it.id == target.id }
                                     activeMissions = activeMissions + target
+                                    selectedMissionId = target.id
                                     status = "TARGET RESTORED"
                                 }) { Text("RESTORE", color = Green) }
                             }
