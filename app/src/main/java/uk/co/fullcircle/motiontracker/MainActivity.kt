@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.*
 
 private val Green = Color(0xFF00FF66)
@@ -142,8 +144,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var targetLon by remember { mutableStateOf("") }
         var targetLabel by remember { mutableStateOf("RECOVERY OBJECT") }
         var mapsLink by remember { mutableStateOf("") }
-        var activeMissions by remember { mutableStateOf<List<Target>>(emptyList()) }
-        var clearedMissions by remember { mutableStateOf<List<Target>>(emptyList()) }
+        val missionPrefs = remember { context.getSharedPreferences("uscm_missions", Context.MODE_PRIVATE) }
+        var activeMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "active")) }
+        var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
+        LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
+        LaunchedEffect(clearedMissions) { saveMissionTargets(missionPrefs, "cleared", clearedMissions) }
         var pendingEngagement by remember { mutableStateOf<Target?>(null) }
         var pubKey by remember { mutableStateOf("") }
         var subKey by remember { mutableStateOf("") }
@@ -457,3 +462,27 @@ private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
 
 private fun IntOffsetCompat(x: Float, y: Float) = androidx.compose.ui.unit.IntOffset(x.roundToInt(), y.roundToInt())
 private fun IntSizeCompat(w: Int, h: Int) = androidx.compose.ui.unit.IntSize(w, h)
+
+private fun loadMissionTargets(prefs: android.content.SharedPreferences, key: String): List<Target> {
+    val raw = prefs.getString(key, null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val lat = item.getDouble("lat")
+                val lon = item.getDouble("lon")
+                add(Target(item.getString("id"), item.getString("label"), GeoPoint(lat, lon), "cache"))
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveMissionTargets(prefs: android.content.SharedPreferences, key: String, targets: List<Target>) {
+    val array = JSONArray()
+    targets.forEach { target ->
+        array.put(JSONObject().put("id", target.id).put("label", target.label)
+            .put("lat", target.point.latitude).put("lon", target.point.longitude))
+    }
+    prefs.edit().putString(key, array.toString()).apply()
+}
