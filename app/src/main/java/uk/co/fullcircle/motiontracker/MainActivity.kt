@@ -347,98 +347,19 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         Spacer(Modifier.height(12.dp))
                         Text("CLEARED TARGETS · ${clearedMissions.size}", color = Color.LightGray, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         clearedMissions.forEach { target ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(target.label, color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    clearedMissions = clearedMissions.filterNot { it.id == target.id }
-                                    activeMissions = activeMissions + target
-                                    status = "TARGET RESTORED"
-                                }) { Text("RESTORE", color = Green) }
-                            }
-                        }
-                    }
-                    Text(status, color = Green, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TacticalButton("IMPORT HOTSPOTS", Modifier.weight(1f), alt = true) {
-                            importHotspotsLauncher.launch(arrayOf("application/json"))
-                        }
-                        TacticalButton("EXPORT HOTSPOTS", Modifier.weight(1f), alt = true) {
-                            exportHotspotsLauncher.launch("USCM-Hotspots.json")
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    TacticalButton("START SEARCH · ${activeMissions.size} TARGET(S)", Modifier.fillMaxWidth()) {
-                        if (activeMissions.isEmpty()) status = "ADD AT LEAST ONE TARGET"
-                        else { mode = "search"; status = "SEARCH ACTIVE · ${activeMissions.size} TARGET(S)" }
-                    }
-                    TacticalButton("BACK", Modifier.fillMaxWidth(), alt = true) { mode = "home" }
-                }
-                "settings" -> Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState()).padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("SYSTEM CALIBRATION", color = Green, fontSize = 22.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(14.dp))
-                    Text("COMPASS CORRECTION · ${offset.toInt()}°", color = Color.White)
-                    Slider(value = offset, onValueChange = { offset = it }, valueRange = -180f..180f)
-                    Text("RADAR RANGE · ${range.toInt()}m", color = Color.White)
-                    Slider(value = range, onValueChange = { range = it.coerceIn(20f, 1000f) }, valueRange = 20f..1000f)
-                    Text("PING BRIGHTNESS · ${(pingBrightness * 100).toInt()}%", color = Color.White)
-                    Slider(value = pingBrightness, onValueChange = { pingBrightness = it }, valueRange = 0.2f..1f)
-                    Divider(color = Green.copy(alpha = 0.45f), modifier = Modifier.padding(vertical = 10.dp))
-                    Text("SCANNER DISPLAY", color = Green, fontSize = 16.sp, fontFamily = FontFamily.Monospace)
-                    Text("TARGET SIZE · ${(targetScale * 100).toInt()}%", color = Color.White)
-                    Slider(value = targetScale, onValueChange = { targetScale = it }, valueRange = 0.75f..2.25f)
-                    Text("PING RING THICKNESS · ${pingThickness.toInt()} px", color = Color.White)
-                    Slider(value = pingThickness, onValueChange = { pingThickness = it }, valueRange = 2f..8f)
-                    Text("PING GLOW TRAIL · ${(pingTrail * 100).toInt()}% OF RADAR", color = Color.White)
-                    Slider(value = pingTrail, onValueChange = { pingTrail = it }, valueRange = 0.10f..0.65f)
-                    Text("LIVE OSCILLOSCOPE PREVIEW", color = Green, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    PingPreview(targetScale, pingThickness, pingTrail, pingBrightness, Modifier.fillMaxWidth().height(112.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(scanlines, { scanlines = it }, colors = CheckboxDefaults.colors(checkedColor = Green)); Text("SCANLINE OVERLAY", color = Green) }
-                    TacticalButton("RESET DISPLAY", Modifier.fillMaxWidth(), alt = true) { targetScale = 1f; pingThickness = 3.6f; pingTrail = 0.42f; pingBrightness = 0.85f }
-                    TacticalButton("BACK", Modifier.fillMaxWidth()) { mode = "home" }
-                }
-                else -> {
-                    val activeTargets = if (mode == "search") activeMissions else targets.filter { it.role == "alien" }
-                    val myPoint = currentPoint.value
-                    val readings = if (myPoint != null) activeTargets.map { t ->
-                        val bearing = GeoMath.bearingDegrees(myPoint, t.point)
-                        TargetReading(t, GeoMath.distanceMeters(myPoint, t.point), bearing, GeoMath.signedAngle(bearing - heading.doubleValue - offset))
-                    }.sortedBy { it.distanceM } else emptyList()
-                    val nearest = if (mode == "search") readings.firstOrNull { it.target.id == selectedMissionId } ?: readings.firstOrNull() else readings.firstOrNull()
-                    if (mode == "tracker" && role == "alien") {
-                        Column(Modifier.fillMaxSize().background(Color.Black).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            Text("XENOMORPH", color = Green, fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(18.dp))
-                            Text("NODE ACTIVE", color = Green, fontSize = 34.sp, fontFamily = FontFamily.Monospace)
-                            Spacer(Modifier.height(10.dp))
-                            Text(locationStatus.value, color = if (myPoint != null) Green else Color.Yellow, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                            Text("POSITION BEACON TRANSMITTING", color = Color.LightGray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            Spacer(Modifier.height(28.dp))
-                            TacticalButton("END OPERATION", Modifier.fillMaxWidth(), alt = true) { mode = "home"; targets = emptyList(); transport = null }
-                        }
-                    } else Column(Modifier.fillMaxSize().background(Screen)) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, pingBrightness, targetScale, pingThickness, pingTrail, { hasContact -> activity.playSweepSound(hasContact) }, Modifier.fillMaxSize())
-                            Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
-                                Text(if (mode == "search") "SEARCH & RECOVERY" else "COLONIAL MARINES", color = Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                Text(locationStatus.value, color = if (myPoint != null) Green else Color.Yellow, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                                Text("COMPASS ${if (sensorAccuracy.intValue >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) "NOMINAL" else "CHECK SENSOR"}", color = Color.LightGray, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                if (mode == "search") Text("ACTIVE TARGETS · ${activeMissions.size}", color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            }
-                        }
-                        HudPanel(nearest, heading.doubleValue + offset, if (mode == "search") nearest?.target?.label ?: "NO ACTIVE TARGET" else "CONTACT RANGE")
-                        ScannerControlDeck(
-                            range = range,
-                            brightness = pingBrightness,
-                            onRangeStep = { direction -> range = adjustRangeValue(range, direction) },
-                            onBrightnessStep = { direction -> pingBrightness = (pingBrightness + direction * 0.05f).coerceIn(0.2f, 1f) }
-                        )
-                        if (mode == "search") {
-                            Column(Modifier.fillMaxWidth().background(Color(0xFF031008)).padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 130.dp).verticalScroll(rememberScrollState())) {
-                                readings.forEach { reading ->
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .background(if (reading.target.id == nearest?.target?.id) Color(0xFF16351F) else Color.Transparent)
+                                            .clickable { selectedMissionId = reading.target.id }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(reading.target.label, color = Green, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                            Text("${reading.distanceM.roundToInt()}m · ${GeoMath.cardinal(reading.bearingDeg)}", color = Color.White, fontSize = 10.sp)
+                                            Text(if (reading.target.id == nearest?.target?.id) "▶ ${reading.target.label}" else reading.target.label,
+                                                color = if (reading.target.id == nearest?.target?.id) Color.White else Green,
+                                                fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            Text("${reading.distanceM.roundToInt()}m · ${reading.relativeBearingDeg.roundToInt()}° REL", color = Color.White, fontSize = 10.sp)
                                         }
                                         TextButton(onClick = { pendingEngagement = reading.target }) { Text("ENGAGE", color = Green, fontSize = 10.sp) }
                                     }
