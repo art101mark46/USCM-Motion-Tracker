@@ -25,6 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -115,13 +118,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun stopLocationUpdates() { locationCallback?.let { fused.removeLocationUpdates(it) }; locationCallback = null }
 
-    private fun playProximity(distance: Double) {
-        val band = when { distance < 8 -> 3; distance < 20 -> 2; distance < 60 -> 1; else -> 0 }
-        val now = System.currentTimeMillis()
-        if (band == lastAlertBand && now - lastAlertAt < when (band) { 3 -> 650L; 2 -> 1100L; 1 -> 1800L; else -> 2600L }) return
-        if (now - lastAlertAt < 450L) return
-        lastAlertAt = now; lastAlertBand = band
-        soundPool?.play(if (band >= 2) hitSound else blipSound, if (band == 3) 1f else .75f, if (band == 3) 1f else .75f, 1, 0, if (band >= 2) 1.0f else .85f)
+    private fun playSweepSound(hasInRangeContact: Boolean) {
+        val now=System.currentTimeMillis()
+        if(now-lastAlertAt<350L)return
+        lastAlertAt=now
+        soundPool?.play(if(hasInRangeContact)hitSound else blipSound,.85f,.85f,1,0,1f)
     }
 
     private fun playEngagementBurst() {
@@ -138,8 +139,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     @Composable
     private fun TrackerApp(activity: MainActivity) {
-        var mode by remember { mutableStateOf("home") }
-        var role by remember { mutableStateOf("marine") }
+        var mode by rememberSaveable { mutableStateOf("home") }
+        var role by rememberSaveable { mutableStateOf("marine") }
         var targetLat by remember { mutableStateOf("") }
         var targetLon by remember { mutableStateOf("") }
         var targetLabel by remember { mutableStateOf("RECOVERY OBJECT") }
@@ -156,9 +157,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var session by remember { mutableStateOf("") }
         var transport by remember { mutableStateOf<PubNubRestTransport?>(null) }
         var targets by remember { mutableStateOf<List<Target>>(emptyList()) }
-        var offset by remember { mutableFloatStateOf(0f) }
-        var scanlines by remember { mutableStateOf(true) }
-        var range by remember { mutableFloatStateOf(250f) }
+        var offset by rememberSaveable { mutableFloatStateOf(0f) }
+        var scanlines by rememberSaveable { mutableStateOf(true) }
+        var pingBrightness by rememberSaveable { mutableFloatStateOf(0.85f) }
+        var range by rememberSaveable { mutableFloatStateOf(250f) }
         var status by remember { mutableStateOf("SYSTEM STANDBY") }
         val context = LocalContext.current
         val radar = ImageBitmap.imageResource(R.drawable.motion_radar)
@@ -184,15 +186,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
                 }
-            }
-        }
-        LaunchedEffect(mode, targets, activeMissions) {
-            val here = currentPoint.value
-            if (here != null && mode == "tracker" && role == "marine") {
-                targets.filter { it.role == "alien" }.minByOrNull { GeoMath.distanceMeters(here, it.point) }?.let { activity.playProximity(GeoMath.distanceMeters(here, it.point)) }
-            }
-            if (here != null && mode == "search") {
-                activeMissions.minByOrNull { GeoMath.distanceMeters(here, it.point) }?.let { activity.playProximity(GeoMath.distanceMeters(here, it.point)) }
             }
         }
 
@@ -334,7 +327,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                     Text("COMPASS CORRECTION · ${offset.toInt()}°", color = Color.White)
                     Slider(value = offset, onValueChange = { offset = it }, valueRange = -180f..180f)
                     Text("RADAR RANGE · ${range.toInt()}m", color = Color.White)
-                    Slider(value = range, onValueChange = { range = it }, valueRange = 50f..1000f)
+                    Slider(value = range, onValueChange = { range = it.coerceIn(20f, 1000f) }, valueRange = 20f..1000f)
+                    Text("PING BRIGHTNESS · ${(pingBrightness * 100).toInt()}%", color = Color.White)
+                    Slider(value = pingBrightness, onValueChange = { pingBrightness = it }, valueRange = 0.2f..1f)
                     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(scanlines, { scanlines = it }, colors = CheckboxDefaults.colors(checkedColor = Green)); Text("SCANLINE OVERLAY", color = Green) }
                     TacticalButton("BACK", Modifier.fillMaxWidth()) { mode = "home" }
                 }
@@ -359,7 +354,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     } else Column(Modifier.fillMaxSize().background(Screen)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, Modifier.fillMaxSize())
+                            RadarDisplay(radar, heading.doubleValue + offset, readings, range, scanlines, pingBrightness, { hasContact -> activity.playSweepSound(hasContact) }, Modifier.fillMaxSize())
                             Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                                 Text(if (mode == "search") "SEARCH & RECOVERY" else "COLONIAL MARINES", color = Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 Text(locationStatus.value, color = if (myPoint != null) Green else Color.Yellow, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -368,6 +363,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             }
                         }
                         HudPanel(nearest, heading.doubleValue + offset, if (mode == "search") nearest?.target?.label ?: "NO ACTIVE TARGET" else "CONTACT RANGE")
+                        Row(Modifier.fillMaxWidth().background(HudBlue).padding(horizontal = 14.dp, vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { range = if (range <= 50f) (range - 10f).coerceAtLeast(20f) else (range - 50f).coerceAtLeast(50f) }, enabled = range > 20f) { Text("− RANGE", color = Color.White) }
+                            Text("RANGE · ${range.toInt()} m", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            TextButton(onClick = { range = if (range < 50f) (range + 10f).coerceAtMost(50f) else (range + 50f).coerceAtMost(1000f) }, enabled = range < 1000f) { Text("+ RANGE", color = Color.White) }
+                        }
                         if (mode == "search") {
                             Column(Modifier.fillMaxWidth().background(Color(0xFF031008)).padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 130.dp).verticalScroll(rememberScrollState())) {
                                 readings.forEach { reading ->
@@ -408,40 +408,64 @@ private fun TacticalField(label: String, value: String, keyboard: KeyboardType =
 }
 
 @Composable
-private fun RadarDisplay(image: ImageBitmap, heading: Double, readings: List<TargetReading>, rangeM: Float, scanlines: Boolean, modifier: Modifier = Modifier) {
+private fun RadarDisplay(image: ImageBitmap, heading: Double, readings: List<TargetReading>, rangeM: Float, scanlines: Boolean, pingBrightness: Float, onSweep: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     var sweep by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) { while (true) { withFrameNanos { sweep = (sweep + .035f) % (Math.PI * 2).toFloat() } } }
+    var detectedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    val liveReadings by rememberUpdatedState(readings)
+    val liveRange by rememberUpdatedState(rangeM)
+    val liveOnSweep by rememberUpdatedState(onSweep)
+    LaunchedEffect(Unit) {
+        while (true) withFrameNanos {
+            val next = (sweep + .035f) % (Math.PI * 2).toFloat()
+            if (next < sweep) liveOnSweep(liveReadings.any { it.distanceM <= liveRange })
+            sweep = next
+            val now = System.currentTimeMillis()
+            liveReadings.filter { it.distanceM <= liveRange }.forEach { item ->
+                val a = Math.toRadians(item.relativeBearingDeg).toFloat()
+                if (abs(atan2(sin(sweep-a), cos(sweep-a))) < .045f) detectedAt = detectedAt + (item.target.id to now)
+            }
+            detectedAt = detectedAt.filterValues { now-it < 3200L }
+        }
+    }
     Canvas(modifier.background(Screen)) {
-        val w = size.width; val h = size.height
-        val hudTop = h * .78f
-        val cx = w / 2f; val cy = hudTop
-        val radius = min(w * .46f, hudTop * .92f).coerceAtLeast(40f)
-        val pulsePhase = (System.currentTimeMillis() % 3000L) / 3000f
-        for (i in 0..2) {
-            val t = ((pulsePhase + i / 3f) % 1f)
-            drawCircle(Color(0x3344DDFF).copy(alpha = (1f - t) * .35f), radius = (t * t * max(w, h) * .7f), center = Offset(cx, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 9f))
+        val w=size.width; val h=size.height; val top=h*.78f; val cx=w/2f; val cy=top
+        val radius=min(w*.46f,top*.92f).coerceAtLeast(40f)
+        val dst=min(radius*2,min(w,top)*1.9f)
+        withTransform({ rotate(-heading.toFloat(),Offset(cx,cy)) }) {
+            drawImage(image,dstOffset=IntOffsetCompat(cx-dst/2,cy-dst/2),dstSize=IntSizeCompat(dst.toInt(),dst.toInt()))
         }
-        val dstSize = min(radius * 2, min(w, hudTop) * 1.9f)
-        withTransform({ rotate(-heading.toFloat(), Offset(cx, cy)) }) {
-            drawImage(image, dstOffset = IntOffsetCompat(cx - dstSize / 2, cy - dstSize / 2), dstSize = IntSizeCompat(dstSize.toInt(), dstSize.toInt()))
+        drawCircle(Color(0xFF77C9E8).copy(alpha=.62f),radius,Offset(cx,cy),style=Stroke(2.2f))
+        drawCircle(Color(0xFF77C9E8).copy(alpha=.32f),radius*.91f,Offset(cx,cy),style=Stroke(1.2f))
+        for(i in 0 until 60) {
+            val a=Math.toRadians(i*6.0); val inner=radius*if(i%5==0).91f else .95f
+            drawLine(Color(0xFF9BDDF3).copy(alpha=if(i%5==0).8f else .38f),Offset(cx+sin(a).toFloat()*inner,cy-cos(a).toFloat()*inner),Offset(cx+sin(a).toFloat()*radius,cy-cos(a).toFloat()*radius),if(i%5==0)2f else 1f)
         }
-        drawLine(Green.copy(alpha = .18f), Offset(cx, cy), Offset(cx + sin(sweep) * radius, cy - cos(sweep) * radius), 2f)
-        readings.filter { it.distanceM <= rangeM }.forEachIndexed { index, reading ->
-            val distanceRatio = (reading.distanceM / rangeM).coerceIn(0.04, 1.0).toFloat()
-            val angle = Math.toRadians(reading.relativeBearingDeg)
-            val r = distanceRatio * radius
-            val point = Offset(cx + sin(angle).toFloat() * r, cy - cos(angle).toFloat() * r)
-            drawCircle(Color(0x6600FF66), 15f, point)
-            drawCircle(if (index == 0) Green else Color(0xFF8CFFB0), 6f, point)
+        val labels=listOf("N","NE","E","SE","S","SW","W","NW")
+        val paint=android.graphics.Paint().apply { color=android.graphics.Color.rgb(160,232,255); textSize=(radius*.085f).coerceIn(11f,22f); textAlign=android.graphics.Paint.Align.CENTER; isFakeBoldText=true }
+        labels.forEachIndexed { i,label ->
+            val a=Math.toRadians(i*45.0)
+            drawContext.canvas.nativeCanvas.drawText(label,cx+sin(a).toFloat()*radius*.82f,cy-cos(a).toFloat()*radius*.82f+paint.textSize*.35f,paint)
         }
-        val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, hudTop); lineTo(cx - 85f, hudTop); lineTo(cx - 60f, hudTop + 48f); lineTo(cx + 60f, hudTop + 48f); lineTo(cx + 85f, hudTop); lineTo(w, hudTop); lineTo(w, h); lineTo(0f, h); close()
+        drawLine(Color(0xFF75E8FF).copy(alpha=.65f),Offset(cx,cy),Offset(cx+sin(sweep)*radius,cy-cos(sweep)*radius),2.5f)
+        readings.filter { it.distanceM<=rangeM }.forEach { item ->
+            val ratio=(item.distanceM/rangeM).coerceIn(.04,1.0).toFloat(); val a=Math.toRadians(item.relativeBearingDeg)
+            val p=Offset(cx+sin(a).toFloat()*ratio*radius,cy-cos(a).toFloat()*ratio*radius)
+            val age=detectedAt[item.target.id]?.let { System.currentTimeMillis()-it } ?: Long.MAX_VALUE
+            if(age<3200L) { val fade=(1f-age/3200f).coerceIn(0f,1f)*pingBrightness
+                drawCircle(Color(0xFF8DFFB8).copy(alpha=.22f*fade),23f,p)
+                drawCircle(Color(0xFFB7FFD0).copy(alpha=.95f*fade),10f,p)
+                drawCircle(Color.White.copy(alpha=fade),4f,p)
+            }
         }
-        drawPath(path, HudBlue)
-        if (scanlines) for (y in 0 until h.toInt() step 5) drawLine(Color.Black.copy(alpha = .13f), Offset(0f, y.toFloat()), Offset(w, y.toFloat()), 1f)
+        readings.filter { it.distanceM>rangeM }.forEachIndexed { i,item ->
+            val x=(cx+sin(Math.toRadians(item.relativeBearingDeg)).toFloat()*radius).coerceIn(12f,w-12f)
+            drawCircle(Color(0xFF63FF83).copy(alpha=.9f),3f,Offset(x+(i%3-1)*5f,top-5f))
+        }
+        val path=androidx.compose.ui.graphics.Path().apply { moveTo(0f,top);lineTo(cx-85f,top);lineTo(cx-60f,top+48f);lineTo(cx+60f,top+48f);lineTo(cx+85f,top);lineTo(w,top);lineTo(w,h);lineTo(0f,h);close() }
+        drawPath(path,HudBlue)
+        if(scanlines) for(y in 0 until h.toInt() step 5) drawLine(Color.Black.copy(alpha=.13f),Offset(0f,y.toFloat()),Offset(w,y.toFloat()),1f)
     }
 }
-
 @Composable
 private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
     Row(Modifier.fillMaxWidth().background(HudBlue).padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
