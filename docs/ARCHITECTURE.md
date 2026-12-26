@@ -26,3 +26,14 @@ The marine calculates distance and bearing locally from its own fresh GPS fix an
 ## Coordinate frame
 
 The GPS bearing is a true-north initial bearing. Android's rotation-vector azimuth is used as the device heading. The relative angle is normalised to -180..180 degrees before plotting. A future calibration pass should add display-rotation compensation and a user calibration flow for devices with poor magnetometer accuracy.
+
+
+## Marine scanner presentation
+
+The scanner face, graduations and cardinal labels share the heading transform. Target bearings are plotted in the resulting relative coordinate frame. A circular sonar wave expands from the scanner pivot; contacts illuminate briefly when the wave reaches their range. Contacts beyond the selected range are projected to the visible radar boundary at their relative bearing and are excluded from proximity-hit audio.
+
+Range and brightness controls are vertical thumbwheels. A positive drag changes the setting upward; a negative drag changes it downward. Range uses 50m increments above 50m, 10m increments at and below 50m, and a 20m lower limit.
+
+## Search & Recovery hotspot packs
+
+Hotspot packs are JSON documents with format identifier `uscm-hotspots`, version `1`, and separate `active` and `cleared` arrays. Each target stores its stable ID, label, latitude and longitude. Import validates the format, version and coordinate bounds before replacing the local lists. The lists continue to persist in SharedPreferences after import.

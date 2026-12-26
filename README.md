@@ -30,6 +30,14 @@ git push origin v0.1.0
 
 The tag starts the **Build Android release APK** workflow. When it succeeds, open the matching GitHub Release and download `USCM-Motion-Tracker-v0.1.0.apk`. This first pipeline produces a debug-signed APK for straightforward testing; a persistent release-signing key should be configured before distributing upgrades broadly, so future APKs can install over earlier versions without uninstalling.
 
+### Hotspot packs
+
+Search & Recovery can import and export a JSON hotspot pack from the target setup screen. Packs preserve target labels, coordinates, and whether each hotspot is active or cleared. The format is versioned (`uscm-hotspots`, version `1`) so future import changes can remain compatible.
+
+## Marine scanner display
+
+The Marine scanner is portrait-only. Its compass face and cardinal markings rotate with device heading; the sonar sweep is an expanding circular wave from the scanner pivot. Out-of-range contacts appear as small bearing markers on the visible radar edge and do not trigger hit audio. Range and brightness are adjusted with vertical thumbwheel gestures: swipe up to increase and down to decrease. Range steps are 50m above 50m, 10m from 50m down to a 20m minimum.
+
 ## Motion Tracker networking
 
 The Marine and Alien modes use PubNub's HTTPS REST publish/subscribe endpoints. Each device must be configured with the same PubNub publish key, subscribe key and session code. The app prefixes the channel with `motion-` so separate session codes do not collide. Keys are entered on-device; none are bundled in the source or APK.
@@ -46,6 +54,6 @@ Search & Recovery is entirely local and does not require PubNub or an internet c
 
 ## Current limitations
 
-This is an early native implementation and needs field testing. Tracking currently runs while the activity is in the foreground; persistent background tracking/foreground-service support is a later hardening step. The PubNub transport should be exercised with a real account before a public release. QR mission import, short-link resolution and saved mission packs are future enhancements.
+This is an early native implementation and needs field testing. Tracking currently runs while the activity is in the foreground; persistent background tracking/foreground-service support is a later hardening step. The PubNub transport should be exercised with a real account before a public release. QR mission import and automatic resolution of shortened Google Maps links are future enhancements.
 
 The old web prototype's embedded PubNub credentials have intentionally not been copied. Use fresh credentials and restrict their permissions in the PubNub dashboard.
