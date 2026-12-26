@@ -614,8 +614,8 @@ private fun RadarDisplay(
                 (pivot.x + dx * t).coerceIn(8f, w - 8f),
                 (pivot.y + dy * t).coerceIn(8f, h - 8f)
             )
-            drawCircle(Color(0xFF66FF86).copy(alpha = 0.18f), 9f, point)
-            drawCircle(Color(0xFF73FF8B), 4.5f, point)
+            drawCircle(Color(0xFF66FF86).copy(alpha = 0.18f), 9f * targetScale, point)
+            drawCircle(Color(0xFF73FF8B), 4.5f * targetScale, point)
         }
 
         if (scanlines) {
