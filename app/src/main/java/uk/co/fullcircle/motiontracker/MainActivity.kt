@@ -16,8 +16,10 @@ import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,10 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -151,6 +156,32 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         var clearedMissions by remember { mutableStateOf(loadMissionTargets(missionPrefs, "cleared")) }
         LaunchedEffect(activeMissions) { saveMissionTargets(missionPrefs, "active", activeMissions) }
         LaunchedEffect(clearedMissions) { saveMissionTargets(missionPrefs, "cleared", clearedMissions) }
+        val exportHotspotsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) {
+                val result = runCatching {
+                    missionContext.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                        it.write(encodeHotspots(activeMissions, clearedMissions))
+                    } ?: error("Unable to open export destination")
+                }
+                status = if (result.isSuccess) "HOTSPOTS EXPORTED" else "EXPORT FAILED"
+            }
+        }
+        val importHotspotsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                val imported = runCatching {
+                    missionContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        decodeHotspots(it.readText())
+                    } ?: error("Unable to read selected file")
+                }.getOrNull()
+                if (imported == null) {
+                    status = "IMPORT FAILED · INVALID HOTSPOT FILE"
+                } else {
+                    activeMissions = imported.first
+                    clearedMissions = imported.second
+                    status = "HOTSPOTS IMPORTED · \${activeMissions.size} ACTIVE"
+                }
+            }
+        }
         var pendingEngagement by remember { mutableStateOf<Target?>(null) }
         var pubKey by remember { mutableStateOf("") }
         var subKey by remember { mutableStateOf("") }
@@ -315,6 +346,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         }
                     }
                     Text(status, color = Green, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TacticalButton("IMPORT HOTSPOTS", Modifier.weight(1f), alt = true) {
+                            importHotspotsLauncher.launch(arrayOf("application/json"))
+                        }
+                        TacticalButton("EXPORT HOTSPOTS", Modifier.weight(1f), alt = true) {
+                            exportHotspotsLauncher.launch("USCM-Hotspots.json")
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                     TacticalButton("START SEARCH · ${activeMissions.size} TARGET(S)", Modifier.fillMaxWidth()) {
                         if (activeMissions.isEmpty()) status = "ADD AT LEAST ONE TARGET"
                         else { mode = "search"; status = "SEARCH ACTIVE · ${activeMissions.size} TARGET(S)" }
@@ -363,11 +403,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             }
                         }
                         HudPanel(nearest, heading.doubleValue + offset, if (mode == "search") nearest?.target?.label ?: "NO ACTIVE TARGET" else "CONTACT RANGE")
-                        Row(Modifier.fillMaxWidth().background(HudBlue).padding(horizontal = 14.dp, vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { range = if (range <= 50f) (range - 10f).coerceAtLeast(20f) else (range - 50f).coerceAtLeast(50f) }, enabled = range > 20f) { Text("− RANGE", color = Color.White) }
-                            Text("RANGE · ${range.toInt()} m", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            TextButton(onClick = { range = if (range < 50f) (range + 10f).coerceAtMost(50f) else (range + 50f).coerceAtMost(1000f) }, enabled = range < 1000f) { Text("+ RANGE", color = Color.White) }
-                        }
+                        ScannerControlDeck(
+                            range = range,
+                            brightness = pingBrightness,
+                            onRangeStep = { direction -> range = adjustRangeValue(range, direction) },
+                            onBrightnessStep = { direction -> pingBrightness = (pingBrightness + direction * 0.05f).coerceIn(0.2f, 1f) }
+                        )
                         if (mode == "search") {
                             Column(Modifier.fillMaxWidth().background(Color(0xFF031008)).padding(horizontal = 10.dp, vertical = 5.dp).heightIn(max = 130.dp).verticalScroll(rememberScrollState())) {
                                 readings.forEach { reading ->
@@ -408,80 +449,296 @@ private fun TacticalField(label: String, value: String, keyboard: KeyboardType =
 }
 
 @Composable
-private fun RadarDisplay(image: ImageBitmap, heading: Double, readings: List<TargetReading>, rangeM: Float, scanlines: Boolean, pingBrightness: Float, onSweep: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    var sweep by remember { mutableFloatStateOf(0f) }
+private fun RadarDisplay(
+    image: ImageBitmap,
+    heading: Double,
+    readings: List<TargetReading>,
+    rangeM: Float,
+    scanlines: Boolean,
+    pingBrightness: Float,
+    onSweep: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var sweepPhase by remember { mutableFloatStateOf(0f) }
     var detectedAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val liveReadings by rememberUpdatedState(readings)
     val liveRange by rememberUpdatedState(rangeM)
     val liveOnSweep by rememberUpdatedState(onSweep)
+
     LaunchedEffect(Unit) {
-        while (true) withFrameNanos {
-            val next = (sweep + .035f) % (Math.PI * 2).toFloat()
-            if (next < sweep) liveOnSweep(liveReadings.any { it.distanceM <= liveRange })
-            sweep = next
-            val now = System.currentTimeMillis()
-            liveReadings.filter { it.distanceM <= liveRange }.forEach { item ->
-                val a = Math.toRadians(item.relativeBearingDeg).toFloat()
-                if (abs(atan2(sin(sweep-a), cos(sweep-a))) < .045f) detectedAt = detectedAt + (item.target.id to now)
+        while (true) {
+            withFrameNanos {
+                val previous = sweepPhase
+                val next = (previous + 0.0056f) % 1f
+                if (next < previous) liveOnSweep(liveReadings.any { it.distanceM <= liveRange })
+                sweepPhase = next
+                val now = System.currentTimeMillis()
+                liveReadings.filter { it.distanceM <= liveRange }.forEach { item ->
+                    val ratio = (item.distanceM / liveRange).coerceIn(0.02, 1.0).toFloat()
+                    if (abs(next - ratio) < 0.009f) detectedAt = detectedAt + (item.target.id to now)
+                }
+                detectedAt = detectedAt.filterValues { now - it < 3200L }
             }
-            detectedAt = detectedAt.filterValues { now-it < 3200L }
         }
     }
+
     Canvas(modifier.background(Screen)) {
-        val w=size.width; val h=size.height; val top=h*.78f; val cx=w/2f; val cy=top
-        val radius=min(w*.46f,top*.92f).coerceAtLeast(40f)
-        val dst=min(radius*2,min(w,top)*1.9f)
-        withTransform({ rotate(-heading.toFloat(),Offset(cx,cy)) }) {
-            drawImage(image,dstOffset=IntOffsetCompat(cx-dst/2,cy-dst/2),dstSize=IntSizeCompat(dst.toInt(),dst.toInt()))
+        val w = size.width
+        val h = size.height
+        val pivot = Offset(w / 2f, h * 0.97f)
+        val radius = min(w * 0.47f, h * 0.94f).coerceAtLeast(50f)
+        val ringColor = Color(0xFF82DDF4)
+        val labelPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.rgb(164, 230, 248)
+            textSize = (radius * 0.085f).coerceIn(12f, 22f)
+            textAlign = android.graphics.Paint.Align.CENTER
+            isFakeBoldText = true
+            typeface = android.graphics.Typeface.MONOSPACE
         }
-        drawCircle(Color(0xFF77C9E8).copy(alpha=.62f),radius,Offset(cx,cy),style=Stroke(2.2f))
-        drawCircle(Color(0xFF77C9E8).copy(alpha=.32f),radius*.91f,Offset(cx,cy),style=Stroke(1.2f))
-        for(i in 0 until 60) {
-            val a=Math.toRadians(i*6.0); val inner=radius*if(i%5==0).91f else .95f
-            drawLine(Color(0xFF9BDDF3).copy(alpha=if(i%5==0).8f else .38f),Offset(cx+sin(a).toFloat()*inner,cy-cos(a).toFloat()*inner),Offset(cx+sin(a).toFloat()*radius,cy-cos(a).toFloat()*radius),if(i%5==0)2f else 1f)
-        }
-        val labels=listOf("N","NE","E","SE","S","SW","W","NW")
-        val paint=android.graphics.Paint().apply { color=android.graphics.Color.rgb(160,232,255); textSize=(radius*.085f).coerceIn(11f,22f); textAlign=android.graphics.Paint.Align.CENTER; isFakeBoldText=true }
-        labels.forEachIndexed { i,label ->
-            val a=Math.toRadians(i*45.0)
-            drawContext.canvas.nativeCanvas.drawText(label,cx+sin(a).toFloat()*radius*.82f,cy-cos(a).toFloat()*radius*.82f+paint.textSize*.35f,paint)
-        }
-        drawLine(Color(0xFF75E8FF).copy(alpha=.65f),Offset(cx,cy),Offset(cx+sin(sweep)*radius,cy-cos(sweep)*radius),2.5f)
-        readings.filter { it.distanceM<=rangeM }.forEach { item ->
-            val ratio=(item.distanceM/rangeM).coerceIn(.04,1.0).toFloat(); val a=Math.toRadians(item.relativeBearingDeg)
-            val p=Offset(cx+sin(a).toFloat()*ratio*radius,cy-cos(a).toFloat()*ratio*radius)
-            val age=detectedAt[item.target.id]?.let { System.currentTimeMillis()-it } ?: Long.MAX_VALUE
-            if(age<3200L) { val fade=(1f-age/3200f).coerceIn(0f,1f)*pingBrightness
-                drawCircle(Color(0xFF8DFFB8).copy(alpha=.22f*fade),23f,p)
-                drawCircle(Color(0xFFB7FFD0).copy(alpha=.95f*fade),10f,p)
-                drawCircle(Color.White.copy(alpha=fade),4f,p)
+
+        // The scanner face, graduations and compass markings rotate together.
+        withTransform({ rotate(-heading.toFloat(), pivot) }) {
+            drawCircle(ringColor.copy(alpha = 0.76f), radius, pivot, style = Stroke(3.2f))
+            drawCircle(ringColor.copy(alpha = 0.32f), radius * 0.94f, pivot, style = Stroke(1.4f))
+            drawCircle(ringColor.copy(alpha = 0.55f), radius * 0.68f, pivot, style = Stroke(2f))
+            drawCircle(ringColor.copy(alpha = 0.28f), radius * 0.36f, pivot, style = Stroke(1.2f))
+
+            for (i in 0 until 72) {
+                val a = Math.toRadians(i * 5.0)
+                val outer = radius
+                val inner = radius * if (i % 6 == 0) 0.88f else if (i % 3 == 0) 0.93f else 0.965f
+                drawLine(
+                    ringColor.copy(alpha = if (i % 6 == 0) 0.9f else 0.38f),
+                    Offset(pivot.x + sin(a).toFloat() * inner, pivot.y - cos(a).toFloat() * inner),
+                    Offset(pivot.x + sin(a).toFloat() * outer, pivot.y - cos(a).toFloat() * outer),
+                    if (i % 6 == 0) 2.8f else 1.1f
+                )
+            }
+
+            // Chunky instrument bezel marks give the face a physical scanner character.
+            for (i in 0 until 8) {
+                val a = Math.toRadians(i * 45.0)
+                val inner = radius * 0.72f
+                val outer = radius * 0.81f
+                drawLine(
+                    Color(0xFFB3EDFF).copy(alpha = 0.68f),
+                    Offset(pivot.x + sin(a).toFloat() * inner, pivot.y - cos(a).toFloat() * inner),
+                    Offset(pivot.x + sin(a).toFloat() * outer, pivot.y - cos(a).toFloat() * outer),
+                    5.5f
+                )
+            }
+
+            val labels = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+            labels.forEachIndexed { i, label ->
+                val a = Math.toRadians(i * 45.0)
+                drawContext.canvas.nativeCanvas.drawText(
+                    label,
+                    pivot.x + sin(a).toFloat() * radius * 0.82f,
+                    pivot.y - cos(a).toFloat() * radius * 0.82f + labelPaint.textSize * 0.35f,
+                    labelPaint
+                )
             }
         }
-        readings.filter { it.distanceM>rangeM }.forEachIndexed { i,item ->
-            val x=(cx+sin(Math.toRadians(item.relativeBearingDeg)).toFloat()*radius).coerceIn(12f,w-12f)
-            drawCircle(Color(0xFF63FF83).copy(alpha=.9f),3f,Offset(x+(i%3-1)*5f,top-5f))
+
+        // Sonar is a circular wave expanding outwards from the scanner pivot.
+        val pulseRadius = (sweepPhase * radius).coerceAtLeast(2f)
+        drawCircle(Color(0xFF8CEAFF).copy(alpha = 0.12f * pingBrightness), pulseRadius + 7f, pivot, style = Stroke(8f))
+        drawCircle(Color(0xFFB9F2FF).copy(alpha = 0.72f * pingBrightness), pulseRadius, pivot, style = Stroke(2.8f))
+
+        val blipRadius = (w * 0.022f).coerceIn(9f, 15f)
+        readings.filter { it.distanceM <= rangeM }.forEach { item ->
+            val ratio = (item.distanceM / rangeM).coerceIn(0.025, 1.0).toFloat()
+            val a = Math.toRadians(item.relativeBearingDeg).toFloat()
+            val point = Offset(pivot.x + sin(a) * ratio * radius, pivot.y - cos(a) * ratio * radius)
+            val age = detectedAt[item.target.id]?.let { System.currentTimeMillis() - it } ?: Long.MAX_VALUE
+            if (age < 3200L) {
+                val fade = (1f - age / 3200f).coerceIn(0f, 1f) * pingBrightness
+                drawCircle(Color(0xFF74FF9A).copy(alpha = 0.18f * fade), blipRadius * 2.8f, point)
+                drawCircle(Color(0xFF9BFFB9).copy(alpha = 0.38f * fade), blipRadius * 1.75f, point)
+                drawCircle(Color(0xFFD0FFE0).copy(alpha = 0.96f * fade), blipRadius, point)
+                drawCircle(Color.White.copy(alpha = fade), blipRadius * 0.38f, point)
+            }
         }
-        val path=androidx.compose.ui.graphics.Path().apply { moveTo(0f,top);lineTo(cx-85f,top);lineTo(cx-60f,top+48f);lineTo(cx+60f,top+48f);lineTo(cx+85f,top);lineTo(w,top);lineTo(w,h);lineTo(0f,h);close() }
-        drawPath(path,HudBlue)
-        if(scanlines) for(y in 0 until h.toInt() step 5) drawLine(Color.Black.copy(alpha=.13f),Offset(0f,y.toFloat()),Offset(w,y.toFloat()),1f)
+
+        // Out-of-range contacts sit on the visible edge at their actual relative bearing.
+        // They never participate in the sweep-hit sound decision above.
+        readings.filter { it.distanceM > rangeM }.forEach { item ->
+            val a = Math.toRadians(item.relativeBearingDeg).toFloat()
+            val dx = sin(a)
+            val dy = -cos(a)
+            val tx = when {
+                dx > 0.0001f -> (w - 8f - pivot.x) / dx
+                dx < -0.0001f -> (8f - pivot.x) / dx
+                else -> Float.POSITIVE_INFINITY
+            }
+            val ty = when {
+                dy > 0.0001f -> (h - 8f - pivot.y) / dy
+                dy < -0.0001f -> (8f - pivot.y) / dy
+                else -> Float.POSITIVE_INFINITY
+            }
+            val t = listOf(tx, ty).filter { it > 0f && it.isFinite() }.minOrNull() ?: radius
+            val point = Offset(
+                (pivot.x + dx * t).coerceIn(8f, w - 8f),
+                (pivot.y + dy * t).coerceIn(8f, h - 8f)
+            )
+            drawCircle(Color(0xFF66FF86).copy(alpha = 0.18f), 9f, point)
+            drawCircle(Color(0xFF73FF8B), 4.5f, point)
+        }
+
+        if (scanlines) {
+            for (y in 0 until h.toInt() step 5) {
+                drawLine(Color.Black.copy(alpha = 0.12f), Offset(0f, y.toFloat()), Offset(w, y.toFloat()), 1f)
+            }
+        }
     }
 }
+
 @Composable
 private fun HudPanel(reading: TargetReading?, heading: Double, label: String) {
-    Row(Modifier.fillMaxWidth().background(HudBlue).padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Column(Modifier.weight(1f)) {
-            Text("F.E.M.S. 5.547.60", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Text(label.uppercase(), color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+    Box(Modifier.fillMaxWidth().height(86.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val bodyTop = 22f
+            val notchHalf = 56f
+            val notchDepth = 25f
+            val panel = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, bodyTop)
+                lineTo(cx - notchHalf - 12f, bodyTop)
+                lineTo(cx - notchHalf, 0f)
+                lineTo(cx + notchHalf, 0f)
+                lineTo(cx + notchHalf + 12f, bodyTop)
+                lineTo(size.width, bodyTop)
+                lineTo(size.width, size.height)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(panel, HudBlue)
+            val display = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx - notchHalf, 0f)
+                lineTo(cx + notchHalf, 0f)
+                lineTo(cx + notchHalf + 10f, notchDepth)
+                lineTo(cx - notchHalf - 10f, notchDepth)
+                close()
+            }
+            drawPath(display, Color(0xFF02050A))
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(reading?.let { "%.0f".format(it.distanceM) } ?: "--", color = Color.Red, fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            Text(if (reading != null) "METRES" else "NO CONTACT", color = Color.White, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-            Text(reading?.let { GeoMath.cardinal(it.bearingDeg) } ?: GeoMath.cardinal(heading), color = Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        Row(
+            Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 24.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("F.E.M.S. 5.547.60", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text(label.uppercase(), color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+            }
+            Spacer(Modifier.weight(1f))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text("CX. 54/38.04", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text(reading?.let { "\${it.relativeBearingDeg.roundToInt()}° REL" } ?: "SEARCHING", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            }
         }
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-            Text("CX. 54/38.04", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            Text(reading?.let { "${it.relativeBearingDeg.roundToInt()}° REL" } ?: "SEARCHING", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(reading?.let { "%.0f".format(it.distanceM) } ?: "--", color = Color.Red, fontSize = 31.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+            Text(if (reading != null) "METRES" else "NO CONTACT", color = Color.White, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+            Text(reading?.let { GeoMath.cardinal(it.bearingDeg) } ?: GeoMath.cardinal(heading), color = Green, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
+    }
+}
+
+@Composable
+private fun ScannerControlDeck(
+    range: Float,
+    brightness: Float,
+    onRangeStep: (Int) -> Unit,
+    onBrightnessStep: (Int) -> Unit
+) {
+    Box(Modifier.fillMaxWidth().height(184.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRoundRect(
+                brush = Brush.verticalGradient(listOf(Color(0xFF737966), Color(0xFF444A3C), Color(0xFF252B23))),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f)
+            )
+            drawRoundRect(
+                color = Color(0xFF9AA08B).copy(alpha = 0.55f),
+                topLeft = Offset(5f, 5f),
+                size = androidx.compose.ui.geometry.Size(size.width - 10f, size.height - 10f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f),
+                style = Stroke(2f)
+            )
+            val screwPoints = listOf(
+                Offset(17f, 17f), Offset(size.width - 17f, 17f),
+                Offset(17f, size.height - 17f), Offset(size.width - 17f, size.height - 17f)
+            )
+            screwPoints.forEach {
+                drawCircle(Color(0xFF171A16), 6f, it)
+                drawLine(Color(0xFF9A9D8B), Offset(it.x - 3f, it.y), Offset(it.x + 3f, it.y), 1.2f)
+            }
+        }
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Thumbwheel("RANGE", "\${range.toInt()} m", onRangeStep, Modifier.weight(1f))
+            Thumbwheel("BRIGHTNESS", "\${(brightness * 100).roundToInt()}%", onBrightnessStep, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun Thumbwheel(
+    title: String,
+    value: String,
+    onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.fillMaxHeight().background(Color(0xFF555B49)).padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(title, color = Color(0xFFE0E2D6), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        Text("▲ INC", color = Color(0xFFD2D5C6), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+        Canvas(
+            Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+                var accumulated = 0f
+                detectVerticalDragGestures { change, dragAmount ->
+                    change.consume()
+                    accumulated += -dragAmount
+                    val threshold = 18f
+                    while (accumulated >= threshold) {
+                        onStep(1)
+                        accumulated -= threshold
+                    }
+                    while (accumulated <= -threshold) {
+                        onStep(-1)
+                        accumulated += threshold
+                    }
+                }
+            }
+        ) {
+            drawRoundRect(Color(0xFF161A15), cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f))
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFF242821), Color(0xFF89907C), Color(0xFFB2B6A2), Color(0xFF555C4D), Color(0xFF20251E))
+                ),
+                topLeft = Offset(size.width * 0.13f, size.height * 0.025f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.74f, size.height * 0.95f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(9f)
+            )
+            for (y in 0 until 13) {
+                val gy = size.height * (0.10f + y * 0.065f)
+                drawLine(Color(0xFF171B15).copy(alpha = 0.75f), Offset(size.width * 0.19f, gy), Offset(size.width * 0.81f, gy), 2.8f)
+                drawLine(Color(0xFFD1D4C4).copy(alpha = 0.38f), Offset(size.width * 0.19f, gy + 2.5f), Offset(size.width * 0.81f, gy + 2.5f), 1f)
+            }
+        }
+        Text("▼ DEC", color = Color(0xFFD2D5C6), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+        Text(value, color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+    }
+}
+
+private fun adjustRangeValue(current: Float, direction: Int): Float {
+    return if (direction > 0) {
+        if (current < 50f) (current + 10f).coerceAtMost(50f) else (current + 50f).coerceAtMost(1000f)
+    } else {
+        if (current <= 50f) (current - 10f).coerceAtLeast(20f) else (current - 50f).coerceAtLeast(50f)
     }
 }
 
@@ -511,3 +768,47 @@ private fun saveMissionTargets(prefs: android.content.SharedPreferences, key: St
     }
     prefs.edit().putString(key, array.toString()).apply()
 }
+
+private fun encodeHotspots(active: List<Target>, cleared: List<Target>): String {
+    fun encode(items: List<Target>): JSONArray {
+        val array = JSONArray()
+        items.forEach { target ->
+            array.put(JSONObject()
+                .put("id", target.id)
+                .put("label", target.label)
+                .put("latitude", target.point.latitude)
+                .put("longitude", target.point.longitude))
+        }
+        return array
+    }
+    return JSONObject()
+        .put("format", "uscm-hotspots")
+        .put("version", 1)
+        .put("active", encode(active))
+        .put("cleared", encode(cleared))
+        .toString(2)
+}
+
+private fun decodeHotspots(raw: String): Pair<List<Target>, List<Target>>? {
+    return runCatching {
+        val root = JSONObject(raw)
+        require(root.optString("format") == "uscm-hotspots")
+        require(root.optInt("version") == 1)
+        fun decode(key: String): List<Target> {
+            val array = root.optJSONArray(key) ?: JSONArray()
+            return buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val lat = item.getDouble("latitude")
+                    val lon = item.getDouble("longitude")
+                    require(lat in -90.0..90.0 && lon in -180.0..180.0)
+                    val id = item.optString("id").ifBlank { "imported-\${key}-\${i}-\${System.currentTimeMillis()}" }
+                    val label = item.optString("label").ifBlank { "RECOVERY OBJECT \${i + 1}" }
+                    add(Target(id, label, GeoPoint(lat, lon), "cache"))
+                }
+            }
+        }
+        decode("active") to decode("cleared")
+    }.getOrNull()
+}
+
